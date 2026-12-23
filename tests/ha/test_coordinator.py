@@ -1,6 +1,7 @@
 """Scheduling and connection ownership over actual MicroAir transactions."""
 
 import asyncio
+from collections.abc import AsyncIterator, Callable
 
 import pytest
 from bleak.backends.device import BLEDevice
@@ -376,18 +377,107 @@ async def test_leaving_live_mode_resumes_polling(
     unsubscribe()
 
 
-async def test_resuming_polling_refreshes_the_eeprom_image(
+async def test_resuming_polling_discards_the_old_settings(
     coordinator: MicroAirCoordinator, ble: BluetoothHarness, hass: HomeAssistant
 ) -> None:
     """The OEM app may have changed settings while polling was paused for it."""
     ble.replies = [chunks(LIVE), chunks(EEPROM)]
     await coordinator.async_start()
+    assert coordinator.data is not None and coordinator.data.eeprom is not None
     await coordinator.async_set_polling(False)
     changed = bytearray(EEPROM)
     changed[908] = 7
     ble.replies = [chunks(LIVE), chunks(bytes(changed))]
+    ble.block = "connect"
     await coordinator.async_set_polling(True)
+    await ble.entered.wait()
+    # Nothing old is on show while the first read is still under way.
+    assert coordinator.data.eeprom is None
+    ble.release.set()
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert coordinator.data is not None and coordinator.data.eeprom is not None
+    assert coordinator.data.eeprom is not None
     assert coordinator.data.eeprom.scpt_minutes == 7
     await coordinator.async_shutdown()
+
+
+@pytest.fixture
+async def live(
+    hass: HomeAssistant, ble: BluetoothHarness, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[MicroAirCoordinator]:
+    """A held live session, idle after its first read. Its interval never elapses."""
+    monkeypatch.setattr(
+        "custom_components.microair_bt.coordinator.monotonic", lambda: ble.now
+    )
+    ble.replies = [chunks(EEPROM), chunks(LIVE)]
+    entry = make_entry(live_mode=True, live_interval=3600)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    coordinator: MicroAirCoordinator = entry.runtime_data
+    await wait_for(lambda: coordinator.data is not None)
+    yield coordinator
+    ble.release.set()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def wait_for(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("link_fails", [False, True])
+async def test_leaving_live_mode_during_a_read_takes_effect_at_once(
+    hass: HomeAssistant,
+    ble: BluetoothHarness,
+    live: MicroAirCoordinator,
+    link_fails: bool,
+) -> None:
+    ble.block = "write"
+    ble.replies = [chunks(LIVE), chunks(LIVE)]
+    ble.advertise()  # wakes the session into its next read
+    await ble.entered.wait()
+    hass.config_entries.async_update_entry(
+        live.entry, options={**live.entry.options, "live_mode": False}
+    )
+    ble.block = None
+    if link_fails:
+        ble.replies = [[b'{"Sts": Fail}'], chunks(LIVE)]
+    ble.release.set()
+    # Neither the 1 h live interval nor the backoff may delay the switch.
+    await wait_for(lambda: len(ble.clients) == 2 and live.update_interval is not None)
+    assert live.last_update_success
+    assert not ble.clients[0].is_connected
+
+
+async def test_live_reads_keep_entities_available_without_advertisements(
+    hass: HomeAssistant, ble: BluetoothHarness, live: MicroAirCoordinator
+) -> None:
+    ble.replies = [chunks(LIVE)]
+    ble.disappear()
+    assert not live.powered
+    await wait_for(lambda: live.last_update_success)
+    assert live.powered
+    assert len(ble.clients) == 1 and ble.clients[0].is_connected
+    current = hass.states.get("sensor.easystart_88cd_current")
+    assert current is not None and current.state == "9.2"
+
+
+async def test_enabling_polling_twice_does_not_wait_for_the_live_session(
+    ble: BluetoothHarness, live: MicroAirCoordinator
+) -> None:
+    ble.replies = [chunks(LIVE)]
+    async with asyncio.timeout(5):
+        await live.async_set_polling(True)
+    assert ble.clients[0].is_connected
+    # Already on: there was no pause, so the settings are still trusted.
+    assert live.data is not None and live.data.eeprom is not None
+
+
+async def test_manual_refresh_keeps_a_lost_live_link_unavailable(
+    ble: BluetoothHarness, live: MicroAirCoordinator
+) -> None:
+    ble.replies = [[b'{"Sts": Fail}']]
+    ble.advertise()
+    await wait_for(lambda: not live.last_update_success)
+    await live.async_refresh()
+    assert not live.last_update_success

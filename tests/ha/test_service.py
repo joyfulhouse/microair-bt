@@ -187,10 +187,8 @@ async def test_device_target_and_allow_running(
     second.add_to_hass(hass)
     ble.replies = [chunks(LIVE), chunks(EEPROM)]
     assert await hass.config_entries.async_setup(second.entry_id)
-    device = dr.async_get(hass).async_get_device(
-        identifiers={("microair_bt", DOWNSTAIRS)}
-    )
-    assert device is not None
+    [device] = dr.async_entries_for_config_entry(dr.async_get(hass), second.entry_id)
+    assert device.identifiers == {("microair_bt", DOWNSTAIRS)}
     after = bytearray(EEPROM)
     after[906] = 2
     ble.replies = [
@@ -336,6 +334,8 @@ async def test_cancellation_tracks_actual_write_phase(
         assert any(b"SMask=" in payload for _, payload, _ in ble.clients[-1].writes)
         # A write may have landed: the cached value is no longer trustworthy.
         assert mask_sensor.state == "unavailable"
+        coordinator: MicroAirCoordinator = loaded.runtime_data
+        assert coordinator.data is not None and coordinator.data.eeprom is None
     assert not ble.clients[-1].is_connected
 
 
