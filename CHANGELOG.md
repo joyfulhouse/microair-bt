@@ -19,16 +19,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read succeeds.
 - **Turning live mode off resumes normal polling.** Home Assistant suppresses
   unchanged advertisements, so polling could stay stopped and the sensors kept
-  their last live values indefinitely.
+  their last live values indefinitely. The change also takes effect at once when
+  it arrives during a read or a failed connection, instead of after the live
+  interval or a backoff of up to five minutes.
+- **A working live connection keeps its entities available** even if Home
+  Assistant stops hearing the unit's advertisements while it is connected.
+- Turning on the Polling switch when it is already on no longer hangs in live
+  mode.
 - **Total starts / Total faults statistics survive a relearn.** A relearn resets
   both counters to zero, which long-term statistics recorded as a large negative
   change. The state class is now `total_increasing`. Statistics already
   recorded are not rewritten.
-- **Turning the Polling switch back on refreshes the EEPROM image**, so settings
-  changed in the OEM app during the pause show at the next complete read instead
-  of up to an hour later.
+- **Turning the Polling switch back on discards the old settings**, because the
+  OEM app may have changed them during the pause. They were shown as current for
+  up to an hour; now the settings entities are unavailable until the next
+  complete EEPROM read.
 - A manual entity refresh while the live link is down no longer marks the old
   data as current.
+
+### Compatibility
+
+- The test suite passes on Home Assistant 2026.10.4 (Python 3.14) as well as on
+  the minimum supported 2026.1.
 
 ### Not verified on hardware
 
