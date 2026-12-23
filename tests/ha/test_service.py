@@ -369,3 +369,45 @@ async def test_superlearn_rejected_below_firmware_29(
     with pytest.raises(ServiceValidationError, match="REJECTED.*SuperLearn"):
         await call(hass, loaded, mode="superlearn")
     assert not any(b"SMask" in payload for _, payload, _ in ble.clients[-1].writes)
+
+
+@pytest.mark.parametrize("next_read_complete", [True, False])
+async def test_unverified_write_drops_the_cached_mask(
+    hass: HomeAssistant,
+    ble: BluetoothHarness,
+    loaded: MockConfigEntry,
+    next_read_complete: bool,
+) -> None:
+    """Seen live on 2026-09-21: acknowledged write, truncated readback.
+
+    The next successful poll must not present the pre-write mask as current.
+    """
+    coordinator: MicroAirCoordinator = loaded.runtime_data
+    before = hass.states.get("sensor.easystart_88cd_startup_mask")
+    assert before is not None and before.state == "0x00"
+    stored = bytearray(EEPROM)
+    stored[906] = 0x01
+    ble.replies = [
+        chunks(idle_live()),
+        chunks(EEPROM),
+        [b'{"Sts": Success}'],
+        chunks(bytes(stored)[:-20]),
+    ]
+    with pytest.raises(HomeAssistantError, match="ACKNOWLEDGED-BUT-UNVERIFIED"):
+        await call(hass, loaded)
+
+    truncated = chunks(bytes(stored)[:-20])
+    ble.replies = (
+        [chunks(idle_live()), chunks(bytes(stored))]
+        if next_read_complete
+        else [chunks(idle_live()), truncated, truncated]
+    )
+    coordinator._next_poll = 0.0
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.last_update_success
+    mask = hass.states.get("sensor.easystart_88cd_startup_mask")
+    current = hass.states.get("sensor.easystart_88cd_current")
+    assert mask is not None and current is not None
+    assert mask.state == ("0x01" if next_read_complete else "unavailable")
+    assert current.state == "0.0"

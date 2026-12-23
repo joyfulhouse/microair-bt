@@ -339,3 +339,55 @@ async def test_live_mode_holds_one_connection_and_streams(
     ]
     assert not ble.clients[0].is_connected
     await coordinator.async_shutdown()
+
+
+async def test_leaving_live_mode_resumes_polling(
+    hass: HomeAssistant, ble: BluetoothHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HA suppresses unchanged advertisements, so the poll must restart itself."""
+    monkeypatch.setattr(
+        "custom_components.microair_bt.coordinator.monotonic", lambda: ble.now
+    )
+    ble.replies = [chunks(LIVE), chunks(EEPROM)]
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    coordinator: MicroAirCoordinator = entry.runtime_data
+
+    streaming = asyncio.Event()
+    unsubscribe = coordinator.async_add_listener(
+        lambda: streaming.set() if len(ble.clients) == 2 else None
+    )
+    ble.replies = [chunks(LIVE)]
+    hass.config_entries.async_update_entry(entry, options={"live_mode": True})
+    async with asyncio.timeout(5):
+        await streaming.wait()
+
+    # No advertisement and no clock advance: only the mode change happens. The
+    # last connect-per-poll read is still inside its polling interval.
+    ble.replies = [chunks(LIVE)]
+    hass.config_entries.async_update_entry(entry, options={"live_mode": False})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(ble.clients) == 3
+    assert all(not client.is_connected for client in ble.clients)
+    assert coordinator.last_update_success
+    assert coordinator.update_interval is not None
+    unsubscribe()
+
+
+async def test_resuming_polling_refreshes_the_eeprom_image(
+    coordinator: MicroAirCoordinator, ble: BluetoothHarness, hass: HomeAssistant
+) -> None:
+    """The OEM app may have changed settings while polling was paused for it."""
+    ble.replies = [chunks(LIVE), chunks(EEPROM)]
+    await coordinator.async_start()
+    await coordinator.async_set_polling(False)
+    changed = bytearray(EEPROM)
+    changed[908] = 7
+    ble.replies = [chunks(LIVE), chunks(bytes(changed))]
+    await coordinator.async_set_polling(True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.data is not None and coordinator.data.eeprom is not None
+    assert coordinator.data.eeprom.scpt_minutes == 7
+    await coordinator.async_shutdown()
