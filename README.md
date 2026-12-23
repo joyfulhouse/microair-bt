@@ -171,7 +171,8 @@ EEPROM through the same guarded path as the service: it reads live status first
 (refusing while the compressor runs unless the option above is enabled), reads
 a fresh EEPROM image, writes once, re-reads the EEPROM and reports `STORED` only
 when the readback matches. Controls are unavailable until an EEPROM image has
-been read and while **Live mode** holds the connection.
+been read, and again after a write that could not be verified. Writes are
+rejected while **Live mode** holds the connection.
 
 | Entity | Type | Description |
 |---|---|---|

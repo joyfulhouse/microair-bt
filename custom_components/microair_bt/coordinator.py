@@ -228,8 +228,8 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         # connect-per-poll timer open a second connection to a single central.
         if self.live_mode:
             self.update_interval = None
-            if self.data is None:
-                raise UpdateFailed("EasyStart live mode is starting")
+            if self.data is None or not self.last_update_success:
+                raise UpdateFailed("EasyStart live mode is not connected")
             return self.data
         async with self.lock:
             self.powered = bluetooth.async_address_present(
@@ -301,6 +301,13 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
                     await self._sleep(backoff)
         except asyncio.CancelledError:
             raise
+        # Live mode was turned off. The session has released its connection and
+        # lock only now, and HA suppresses unchanged advertisements, so nothing
+        # else would restart connect-per-poll reads.
+        if not self.stopping:
+            self._failures = 0
+            self._next_poll = 0.0
+            self._async_schedule_poll()
 
     async def _async_live_session(self) -> None:
         """One held-connection session: connect, then loop ReadLive until a gate
@@ -399,6 +406,19 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         self._eeprom = eeprom
         self._eeprom_at = monotonic()
 
+    def discard_eeprom(self) -> None:
+        """Forget the image: an unverified write may have changed the device.
+
+        EEPROM-backed entities stay unavailable until a complete read succeeds.
+        """
+        self._eeprom = None
+        self._eeprom_next_try = 0.0
+
+    def _expire_eeprom(self) -> None:
+        """Make the image due for a refresh, keeping it if that read fails."""
+        self._eeprom_at = monotonic() - EEPROM_REFRESH_INTERVAL
+        self._eeprom_next_try = 0.0
+
     def client_for_current_route(self) -> MicroAirClient:
         """Caller holds lock; resolve anew for both polling and explicit writes."""
         device = bluetooth.async_ble_device_from_address(
@@ -423,6 +443,9 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         self._wake.set()
         async with self.lock:
             self._next_poll = 0.0
+            if enabled:
+                # The OEM app may have changed settings during the pause.
+                self._expire_eeprom()
         self.async_update_listeners()
         if enabled and not self.live_mode:
             self._async_schedule_poll()

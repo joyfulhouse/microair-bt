@@ -20,8 +20,8 @@ All multi-byte integers are **little-endian, unsigned**.
 | 6–7 | Line period | `500000 / u16` → Hz (1 decimal; guard ÷0) | `sensor` (frequency, Hz) |
 | 8–9 | Last start peak | u16 / 10 → A | `sensor` (current, A) |
 | 10–11 | SCPT delay remaining | u16 seconds | `sensor` (duration, s) |
-| 12–13 | Total faults | u16 | `sensor` (total_increasing) |
-| 14–17 | Total starts | u32 | `sensor` (total_increasing) |
+| 12–13 | Total faults | u16 | `sensor` (total_increasing since v0.5.1; `total` before) |
+| 14–17 | Total starts | u32 | `sensor` (total_increasing since v0.5.1; `total` before) |
 | 18–19 | not decoded | — | — |
 
 ### System state enum (`J/Status.java:33`)

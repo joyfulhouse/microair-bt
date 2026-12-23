@@ -180,6 +180,9 @@ async def async_write(coordinator: MicroAirCoordinator, request: WriteRequest) -
                 else "INDETERMINATE"
             )
             _notify(coordinator, request, outcome)
+            # The stored value is unknown: neither this state nor the next poll
+            # may keep presenting the pre-write image as verified.
+            coordinator.discard_eeprom()
             coordinator.async_set_update_error(error)
             raise HomeAssistantError(f"{outcome}: {error}") from error
         except asyncio.CancelledError:
@@ -191,8 +194,7 @@ async def async_write(coordinator: MicroAirCoordinator, request: WriteRequest) -
                     else "INDETERMINATE"
                 )
                 _notify(coordinator, request, outcome)
-                # The stored value is unknown: the cached image must not keep
-                # presenting the pre-write value as verified.
+                coordinator.discard_eeprom()
                 coordinator.async_set_update_error(
                     UpdateFailed(f"{outcome}: {request.label} write was cancelled")
                 )

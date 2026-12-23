@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
+### Fixed
+
+- **An unverified write no longer leaves the old setting on display.** When a
+  write was sent but could not be confirmed (for example, acknowledged and then
+  a truncated EEPROM readback, as seen live on 2026-09-21), the next poll showed
+  the pre-write startup mode, timer and fault settings as if they were current,
+  for up to an hour. Those entities now stay unavailable until a complete EEPROM
+  read succeeds.
+- **Turning live mode off resumes normal polling.** Home Assistant suppresses
+  unchanged advertisements, so polling could stay stopped and the sensors kept
+  their last live values indefinitely.
+- **Total starts / Total faults statistics survive a relearn.** A relearn resets
+  both counters to zero, which long-term statistics recorded as a large negative
+  change. The state class is now `total_increasing`. Statistics already
+  recorded are not rewritten.
+- **Turning the Polling switch back on refreshes the EEPROM image**, so settings
+  changed in the OEM app during the pause show at the next complete read instead
+  of up to an hour later.
+- A manual entity refresh while the live link is down no longer marks the old
+  data as current.
+
+### Not verified on hardware
+
+- None of the fixes above has been run against a real EasyStart; they are tested
+  against a simulated peripheral. The short-cycle timer (`SCPT`) and
+  fault-protection (`FMask`) writes from 0.5.0 have still never been sent to a
+  real unit; treat the first use of each as a supervised test.
+
 ### Verified
 
 - Relearn write path exercised live on `EasyStart_88CD` over the HA proxy
@@ -202,7 +232,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decoded telemetry fields, device identity and OEM relearn procedure, and the
   integration specification.
 
-[Unreleased]: https://github.com/joyfulhouse/microair-bt/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/joyfulhouse/microair-bt/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/joyfulhouse/microair-bt/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/joyfulhouse/microair-bt/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/joyfulhouse/microair-bt/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/joyfulhouse/microair-bt/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/joyfulhouse/microair-bt/compare/v0.2.1...v0.2.2

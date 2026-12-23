@@ -1,4 +1,8 @@
-"""EasyStart telemetry; counters may reset when the operator relearns."""
+"""EasyStart telemetry.
+
+A relearn resets the lifetime counters to zero, so they are total_increasing:
+Home Assistant then records a new cycle instead of a negative change.
+"""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -113,13 +117,13 @@ SENSORS = (
     MicroAirSensorDescription(
         key="total_faults",
         name="Total faults",
-        state_class=SensorStateClass.TOTAL,
+        state_class=SensorStateClass.TOTAL_INCREASING,
         value=lambda data: data.live.total_faults,
     ),
     MicroAirSensorDescription(
         key="total_starts",
         name="Total starts",
-        state_class=SensorStateClass.TOTAL,
+        state_class=SensorStateClass.TOTAL_INCREASING,
         value=lambda data: data.live.total_starts,
     ),
     MicroAirSensorDescription(
