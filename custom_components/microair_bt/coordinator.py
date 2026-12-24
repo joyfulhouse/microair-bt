@@ -223,6 +223,9 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         if self.live_mode:
             self._wake.set()
         self.async_set_update_error(UpdateFailed("EasyStart is not advertising"))
+        # HA notifies only on the first failure, and a read has usually failed
+        # before the advertisements expire: Powered still has to go off.
+        self.async_update_listeners()
 
     async def _async_update_data(self) -> MicroAirData | None:
         # In live mode the background task owns all I/O; never let a stale
@@ -413,6 +416,20 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         """Record a verified image; explicit writes call this after readback."""
         self._eeprom = eeprom
         self._eeprom_at = monotonic()
+
+    @callback
+    def async_publish_verified(self, eeprom: EepromData, live: LiveData) -> None:
+        """Publish a verified write's fresh readings and keep polling going.
+
+        Publishing cancels the pending poll timer, and an options change or a
+        pause may have cleared the interval that would start the next one.
+        """
+        self.cache_eeprom(eeprom)
+        if self.polling_enabled and not self.live_mode:
+            self._failures = 0
+            self._next_poll = monotonic() + self.poll_interval
+            self.update_interval = timedelta(seconds=self.poll_interval)
+        self.async_set_updated_data(MicroAirData(eeprom, live))
 
     def discard_eeprom(self) -> None:
         """Forget the image: the device may no longer hold what it says.

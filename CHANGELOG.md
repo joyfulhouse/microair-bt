@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their last live values indefinitely. The change also takes effect at once when
   it arrives during a read or a failed connection, instead of after the live
   interval or a backoff of up to five minutes.
+- **Powered goes off when the unit loses power.** If a read had already failed by
+  the time Home Assistant stopped hearing the unit, which is usual at the end of
+  a cooling call, the binary sensor stayed on until the next advertisement or a
+  restart. This probably explains Powered staying on for hours in September.
+- **A successful write no longer stops polling.** After an options change (such
+  as allowing writes while running), a write could cancel the only pending poll
+  and leave the sensors frozen at their last values.
 - **A working live connection keeps its entities available** even if Home
   Assistant stops hearing the unit's advertisements while it is connected.
 - Turning on the Polling switch when it is already on no longer hangs in live
@@ -36,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   complete EEPROM read.
 - A manual entity refresh while the live link is down no longer marks the old
   data as current.
+
+### Known limitation
+
+- In live mode the settings are read once per connection. If that read fails,
+  the settings entities stay unavailable until live mode reconnects or is turned
+  off; live telemetry is unaffected.
 
 ### Compatibility
 

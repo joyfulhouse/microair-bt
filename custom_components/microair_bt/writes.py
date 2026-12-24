@@ -18,7 +18,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .const import DOMAIN
-from .coordinator import MicroAirCoordinator, MicroAirData
+from .coordinator import MicroAirCoordinator
 from .microair.client import (
     CommandFailed,
     MicroAirClient,
@@ -199,8 +199,7 @@ async def async_write(coordinator: MicroAirCoordinator, request: WriteRequest) -
                     UpdateFailed(f"{outcome}: {request.label} write was cancelled")
                 )
             raise
-        coordinator.cache_eeprom(eeprom)
-        coordinator.async_set_updated_data(MicroAirData(eeprom, live))
+        coordinator.async_publish_verified(eeprom, live)
         _notify(
             coordinator,
             request,
