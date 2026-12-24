@@ -102,4 +102,9 @@ Telemetry entities go unavailable during these windows because polls fail, so
 the integration degrades safely, but "Powered" is not a reliable "A/C is
 calling" signal. Either some installs keep the EasyStart powered (and
 advertising) while idle, or HA's presence tracking for these adverts is stale.
-Next step: capture raw advertisements during an idle window.
+**Likely cause found 2026-12-23, by source review, not on hardware:** HA's
+coordinator notifies entities only on the first failure. When a poll failed
+before the adverts expired, the integration cleared its internal flag but the
+Powered entity was never rewritten, until an advert or a restart. Fixed in
+v0.5.1. Recheck there first; if Powered still stays on, capture raw
+advertisements during an idle window.

@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
+### Fixed
+
+- **An unverified write no longer leaves the old setting on display.** When a
+  write was sent but could not be confirmed (for example, acknowledged and then
+  a truncated EEPROM readback, as seen live on 2026-09-21), the next poll showed
+  the pre-write startup mode, timer and fault settings as if they were current,
+  for up to an hour. Those entities now stay unavailable until a complete EEPROM
+  read succeeds.
+- **Turning live mode off resumes normal polling.** Home Assistant suppresses
+  unchanged advertisements, so polling could stay stopped and the sensors kept
+  their last live values indefinitely. The change also takes effect at once when
+  it arrives during a read or a failed connection, instead of after the live
+  interval or a backoff of up to five minutes.
+- **Powered goes off when the unit loses power.** If a read had already failed by
+  the time Home Assistant stopped hearing the unit, which is usual at the end of
+  a cooling call, the binary sensor stayed on until the next advertisement or a
+  restart. This probably explains Powered staying on for hours in September.
+- **A successful write no longer stops polling.** After an options change (such
+  as allowing writes while running), a write could cancel the only pending poll
+  and leave the sensors frozen at their last values.
+- **A working live connection keeps its entities available** even if Home
+  Assistant stops hearing the unit's advertisements while it is connected.
+- Turning on the Polling switch when it is already on no longer hangs in live
+  mode.
+- **Total starts / Total faults statistics survive a relearn.** A relearn resets
+  both counters to zero, which long-term statistics recorded as a large negative
+  change. The state class is now `total_increasing`. Statistics already
+  recorded are not rewritten.
+- **Turning the Polling switch back on discards the old settings**, because the
+  OEM app may have changed them during the pause. They were shown as current for
+  up to an hour; now the settings entities are unavailable until the next
+  complete EEPROM read.
+- A manual entity refresh while the live link is down no longer marks the old
+  data as current.
+
+### Known limitation
+
+- In live mode the settings are read once per connection. If that read fails,
+  the settings entities stay unavailable until live mode reconnects or is turned
+  off; live telemetry is unaffected.
+
+### Compatibility
+
+- The test suite passes on Home Assistant 2026.10.4 (Python 3.14) as well as on
+  the minimum supported 2026.1.
+
+### Not verified on hardware
+
+- None of the fixes above has been run against a real EasyStart; they are tested
+  against a simulated peripheral. The short-cycle timer (`SCPT`) and
+  fault-protection (`FMask`) writes from 0.5.0 have still never been sent to a
+  real unit; treat the first use of each as a supervised test.
+
 ### Verified
 
 - Relearn write path exercised live on `EasyStart_88CD` over the HA proxy
@@ -202,7 +257,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decoded telemetry fields, device identity and OEM relearn procedure, and the
   integration specification.
 
-[Unreleased]: https://github.com/joyfulhouse/microair-bt/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/joyfulhouse/microair-bt/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/joyfulhouse/microair-bt/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/joyfulhouse/microair-bt/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/joyfulhouse/microair-bt/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/joyfulhouse/microair-bt/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/joyfulhouse/microair-bt/compare/v0.2.1...v0.2.2

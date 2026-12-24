@@ -15,7 +15,7 @@ Two acquisition modes share this coordinator:
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from time import monotonic
 
@@ -161,6 +161,7 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
             self._live_task is not None and not self._live_task.done()
         ):
             return
+        self._wake.clear()
         self._live_task = self.hass.async_create_background_task(
             self._async_live_loop(), f"{DOMAIN} live {self.address}"
         )
@@ -222,14 +223,17 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         if self.live_mode:
             self._wake.set()
         self.async_set_update_error(UpdateFailed("EasyStart is not advertising"))
+        # HA notifies only on the first failure, and a read has usually failed
+        # before the advertisements expire: Powered still has to go off.
+        self.async_update_listeners()
 
     async def _async_update_data(self) -> MicroAirData | None:
         # In live mode the background task owns all I/O; never let a stale
         # connect-per-poll timer open a second connection to a single central.
         if self.live_mode:
             self.update_interval = None
-            if self.data is None:
-                raise UpdateFailed("EasyStart live mode is starting")
+            if self.data is None or not self.last_update_success:
+                raise UpdateFailed("EasyStart live mode is not connected")
             return self.data
         async with self.lock:
             self.powered = bluetooth.async_address_present(
@@ -301,6 +305,13 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
                     await self._sleep(backoff)
         except asyncio.CancelledError:
             raise
+        # Live mode was turned off. The session has released its connection and
+        # lock only now, and HA suppresses unchanged advertisements, so nothing
+        # else would restart connect-per-poll reads.
+        if not self.stopping:
+            self._failures = 0
+            self._next_poll = 0.0
+            self._async_schedule_poll()
 
     async def _async_live_session(self) -> None:
         """One held-connection session: connect, then loop ReadLive until a gate
@@ -334,17 +345,24 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
                 while not self.stopping and self.live_mode and self.polling_enabled:
                     live = await client.read_live()
                     self._failures = 0
+                    # The unit may stop advertising while it holds a connection;
+                    # a reply proves that it is powered.
+                    self.powered = True
                     self.async_set_updated_data(MicroAirData(self._eeprom, live))
                     await self._sleep(self.live_interval)
 
     async def _sleep(self, seconds: float) -> None:
-        """Sleep, but return early if the loop is woken to re-evaluate its gates."""
-        self._wake.clear()
+        """Sleep, but return early if the loop is woken to re-evaluate its gates.
+
+        A wake that arrived during the preceding I/O still counts, so the event
+        is cleared only after it has been seen.
+        """
         try:
             async with asyncio.timeout(seconds):
                 await self._wake.wait()
         except TimeoutError:
             pass
+        self._wake.clear()
 
     def _live_eeprom_due(self) -> bool:
         """As _eeprom_due, but rate-limited so a link that cannot carry ReadEEP
@@ -399,6 +417,30 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         self._eeprom = eeprom
         self._eeprom_at = monotonic()
 
+    @callback
+    def async_publish_verified(self, eeprom: EepromData, live: LiveData) -> None:
+        """Publish a verified write's fresh readings and keep polling going.
+
+        Publishing cancels the pending poll timer, and an options change or a
+        pause may have cleared the interval that would start the next one.
+        """
+        self.cache_eeprom(eeprom)
+        if self.polling_enabled and not self.live_mode:
+            self._failures = 0
+            self._next_poll = monotonic() + self.poll_interval
+            self.update_interval = timedelta(seconds=self.poll_interval)
+        self.async_set_updated_data(MicroAirData(eeprom, live))
+
+    def discard_eeprom(self) -> None:
+        """Forget the image: the device may no longer hold what it says.
+
+        EEPROM-backed entities stay unavailable until a complete read succeeds.
+        """
+        self._eeprom = None
+        self._eeprom_next_try = 0.0
+        if self.data is not None:
+            self.data = replace(self.data, eeprom=None)
+
     def client_for_current_route(self) -> MicroAirClient:
         """Caller holds lock; resolve anew for both polling and explicit writes."""
         device = bluetooth.async_ble_device_from_address(
@@ -411,6 +453,11 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         return MicroAirClient(device, max_attempts=1)
 
     async def async_set_polling(self, enabled: bool) -> None:
+        if enabled:
+            self._next_poll = 0.0
+            if not self.polling_enabled:
+                # The OEM app may have changed settings during the pause.
+                self.discard_eeprom()
         self.hass.config_entries.async_update_entry(
             self.entry,
             options={**self.entry.options, CONF_POLLING_ENABLED: enabled},
@@ -418,11 +465,13 @@ class MicroAirCoordinator(DataUpdateCoordinator[MicroAirData | None]):
         if not enabled:
             self.update_interval = None
         # Wake the live task so it drops (or re-establishes) its held connection
-        # promptly, then drain any in-flight transaction before returning
-        # maintenance control to the operator.
+        # promptly. When pausing, drain any in-flight transaction before
+        # returning maintenance control to the operator; when resuming there is
+        # nothing to wait for, and a live session would hold the lock.
         self._wake.set()
-        async with self.lock:
-            self._next_poll = 0.0
+        if not enabled:
+            async with self.lock:
+                self._next_poll = 0.0
         self.async_update_listeners()
         if enabled and not self.live_mode:
             self._async_schedule_poll()

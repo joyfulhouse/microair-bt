@@ -187,10 +187,8 @@ async def test_device_target_and_allow_running(
     second.add_to_hass(hass)
     ble.replies = [chunks(LIVE), chunks(EEPROM)]
     assert await hass.config_entries.async_setup(second.entry_id)
-    device = dr.async_get(hass).async_get_device(
-        identifiers={("microair_bt", DOWNSTAIRS)}
-    )
-    assert device is not None
+    [device] = dr.async_entries_for_config_entry(dr.async_get(hass), second.entry_id)
+    assert device.identifiers == {("microair_bt", DOWNSTAIRS)}
     after = bytearray(EEPROM)
     after[906] = 2
     ble.replies = [
@@ -336,6 +334,8 @@ async def test_cancellation_tracks_actual_write_phase(
         assert any(b"SMask=" in payload for _, payload, _ in ble.clients[-1].writes)
         # A write may have landed: the cached value is no longer trustworthy.
         assert mask_sensor.state == "unavailable"
+        coordinator: MicroAirCoordinator = loaded.runtime_data
+        assert coordinator.data is not None and coordinator.data.eeprom is None
     assert not ble.clients[-1].is_connected
 
 
@@ -369,3 +369,45 @@ async def test_superlearn_rejected_below_firmware_29(
     with pytest.raises(ServiceValidationError, match="REJECTED.*SuperLearn"):
         await call(hass, loaded, mode="superlearn")
     assert not any(b"SMask" in payload for _, payload, _ in ble.clients[-1].writes)
+
+
+@pytest.mark.parametrize("next_read_complete", [True, False])
+async def test_unverified_write_drops_the_cached_mask(
+    hass: HomeAssistant,
+    ble: BluetoothHarness,
+    loaded: MockConfigEntry,
+    next_read_complete: bool,
+) -> None:
+    """Seen live on 2026-09-21: acknowledged write, truncated readback.
+
+    The next successful poll must not present the pre-write mask as current.
+    """
+    coordinator: MicroAirCoordinator = loaded.runtime_data
+    before = hass.states.get("sensor.easystart_88cd_startup_mask")
+    assert before is not None and before.state == "0x00"
+    stored = bytearray(EEPROM)
+    stored[906] = 0x01
+    ble.replies = [
+        chunks(idle_live()),
+        chunks(EEPROM),
+        [b'{"Sts": Success}'],
+        chunks(bytes(stored)[:-20]),
+    ]
+    with pytest.raises(HomeAssistantError, match="ACKNOWLEDGED-BUT-UNVERIFIED"):
+        await call(hass, loaded)
+
+    truncated = chunks(bytes(stored)[:-20])
+    ble.replies = (
+        [chunks(idle_live()), chunks(bytes(stored))]
+        if next_read_complete
+        else [chunks(idle_live()), truncated, truncated]
+    )
+    coordinator._next_poll = 0.0
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.last_update_success
+    mask = hass.states.get("sensor.easystart_88cd_startup_mask")
+    current = hass.states.get("sensor.easystart_88cd_current")
+    assert mask is not None and current is not None
+    assert mask.state == ("0x01" if next_read_complete else "unavailable")
+    assert current.state == "0.0"

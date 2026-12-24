@@ -171,7 +171,8 @@ EEPROM through the same guarded path as the service: it reads live status first
 (refusing while the compressor runs unless the option above is enabled), reads
 a fresh EEPROM image, writes once, re-reads the EEPROM and reports `STORED` only
 when the readback matches. Controls are unavailable until an EEPROM image has
-been read and while **Live mode** holds the connection.
+been read, and again after a write that could not be verified or after polling
+was paused. Writes are rejected while **Live mode** holds the connection.
 
 | Entity | Type | Description |
 |---|---|---|
@@ -296,7 +297,7 @@ entities:
   unsupported model, polling paused, live mode on, or a value the device does
   not accept). `INDETERMINATE` or `ACKNOWLEDGED-BUT-UNVERIFIED` means a write
   may have landed but the readback failed — the affected entities go
-  unavailable until the next successful poll; inspect the **Startup mask** /
+  unavailable until the next complete EEPROM read; inspect the **Startup mask** /
   **Fault mask** sensors before sending another command.
 
 **The Startup mode select or the fault protection switches are missing**
