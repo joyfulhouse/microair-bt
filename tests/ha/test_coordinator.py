@@ -2,12 +2,19 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from datetime import timedelta
 
 import pytest
 from bleak.backends.device import BLEDevice
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.microair_bt.coordinator import MicroAirCoordinator
+from custom_components.microair_bt.writes import async_write, scpt_request
 
 from .conftest import (
     DOWNSTAIRS,
@@ -249,14 +256,11 @@ async def test_unchanged_advertisements_keep_polling(
     monkeypatch: pytest.MonkeyPatch,
     first_read_fails: bool,
 ) -> None:
-    from datetime import timedelta
     from unittest.mock import MagicMock
 
     from habluetooth.manager import BluetoothManager
     from habluetooth.models import BluetoothServiceInfoBleak
     from homeassistant.components import bluetooth
-    from homeassistant.util import dt as dt_util
-    from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
     class Manager(BluetoothManager):
         def __init__(self) -> None:
@@ -481,3 +485,68 @@ async def test_manual_refresh_keeps_a_lost_live_link_unavailable(
     await wait_for(lambda: not live.last_update_success)
     await live.async_refresh()
     assert not live.last_update_success
+
+
+async def test_powered_goes_off_when_a_read_failed_first(
+    hass: HomeAssistant, ble: BluetoothHarness, loaded: MockConfigEntry
+) -> None:
+    """The usual end of a cooling call: a read fails, then the adverts expire."""
+    coordinator: MicroAirCoordinator = loaded.runtime_data
+    ble.advertise()
+    ble.error_at = "notify"
+    coordinator._next_poll = 0.0
+    await coordinator.async_refresh()
+    assert not coordinator.last_update_success
+    powered = hass.states.get("binary_sensor.easystart_88cd_powered")
+    assert powered is not None and powered.state == "on"
+    ble.disappear()
+    powered = hass.states.get("binary_sensor.easystart_88cd_powered")
+    assert powered is not None and powered.state == "off"
+
+
+@pytest.mark.parametrize("change", ["option", "pause"])
+async def test_polling_continues_after_a_write(
+    hass: HomeAssistant,
+    ble: BluetoothHarness,
+    loaded: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """HA suppresses unchanged advertisements, so only the timer can poll again."""
+    coordinator: MicroAirCoordinator = loaded.runtime_data
+    monkeypatch.setattr(
+        "custom_components.microair_bt.coordinator.monotonic", lambda: ble.now
+    )
+    coordinator._next_poll = ble.now + 30
+    coordinator._eeprom_at = ble.now
+    idle = LIVE[:4] + bytes(2) + LIVE[6:]
+    ble.replies = [
+        chunks(idle),
+        chunks(EEPROM),
+        [b'{"Sts": Success}'],
+        chunks(EEPROM),
+    ]
+    if change == "option":
+        hass.config_entries.async_update_entry(loaded, options={"allow_running": True})
+        await hass.async_block_till_done()
+        await async_write(coordinator, scpt_request(EEPROM[908]))
+    else:
+        ble.block = "write"
+        write = asyncio.create_task(async_write(coordinator, scpt_request(EEPROM[908])))
+        await ble.entered.wait()
+        pause = asyncio.create_task(coordinator.async_set_polling(False))
+        await wait_for(lambda: not coordinator.polling_enabled)
+        await coordinator.async_set_polling(True)
+        ble.block = None
+        ble.release.set()
+        await asyncio.gather(write, pause)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    connections = len(ble.clients)
+    ble.now += 31
+    ble.replies = [chunks(LIVE)]
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(ble.clients) == connections + 1
+    assert coordinator.data is not None
+    assert coordinator.data.live.current_a == 9.2
